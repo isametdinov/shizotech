@@ -138,7 +138,7 @@ done
 echo
 for svc in $SERVICES; do
   db=$(db_name_for "$svc")
-  if grep -Fq "\"DB_NAME\", \"$db\"" "services/$svc/config/settings.py"; then
+  if grep -Fq "\"DB_NAME\", \"$db\"" "services/$svc/config/settings.py" || grep -Fq "database_settings(\"$db\"," "services/$svc/config/settings.py"; then
     pass "S3 $svc defaults to its own database $db"
   else
     fail "S3 $svc settings do not default DB_NAME to $db"
@@ -179,18 +179,29 @@ for svc in $SERVICES; do
 done
 
 echo
+app_for() {
+  case "$1" in
+    identity-service)  printf 'users' ;;
+    event-service)     printf 'events' ;;
+    inventory-service) printf 'inventory' ;;
+    booking-service)   printf 'bookings' ;;
+    payment-service)   printf 'payments' ;;
+    ticket-service)    printf 'tickets' ;;
+  esac
+}
 for svc in $SERVICES; do
   leaked=""
   for other in $SERVICES; do
     [ "$other" = "$svc" ] && continue
-    if grep -RIn --include='*.py' -F "$other" "services/$svc" >/dev/null 2>&1; then
-      leaked="$leaked $other"
+    other_app=$(app_for "$other")
+    if grep -RIn --include='*.py' -E "^[[:space:]]*(from|import)[[:space:]]+${other_app}([[:space:].]|$)" "services/$svc" >/dev/null 2>&1; then
+      leaked="$leaked $other_app"
     fi
   done
   if [ -z "$leaked" ]; then
-    pass "S7 $svc code contains no hard-coded call to another service:$leaked"
+    pass "S7 $svc imports no other service's Python app (HTTP/messaging only)"
   else
-    fail "S7 $svc code references other service name(s):$leaked"
+    fail "S7 $svc imports foreign service app(s):$leaked"
   fi
 done
 
@@ -207,7 +218,8 @@ route_pairs="
 "
 while read -r prefix upstream; do
   [ -z "$prefix" ] && continue
-  if grep -Fq "location $prefix { set \$service_upstream $upstream:8000" infrastructure/gateway/nginx.conf; then
+  if grep -A2 -Fq "location $prefix {" infrastructure/gateway/nginx.conf && \
+     grep -A2 -F "location $prefix {" infrastructure/gateway/nginx.conf | grep -Fq "set \$service_upstream $upstream:8000"; then
     pass "S8 gateway $prefix -> $upstream"
   else
     fail "S8 gateway $prefix is not routed to $upstream"
@@ -215,48 +227,42 @@ while read -r prefix upstream; do
 done <<EOF
 $route_pairs
 EOF
-if grep -Fq 'location /media/ { set $service_upstream event-service:8000' infrastructure/gateway/nginx.conf; then
+if grep -A2 -Fq 'location /media/ {' infrastructure/gateway/nginx.conf && grep -A2 -F 'location /media/ {' infrastructure/gateway/nginx.conf | grep -Fq 'set $service_upstream event-service:8000'; then
   pass "S8 gateway /media/ -> event-service"
 else
   fail "S8 gateway /media/ is not routed to event-service"
 fi
 
 echo
-for svc in identity-service event-service inventory-service; do
+for svc in $SERVICES; do
   case "$svc" in
-    identity-service) prefix='path("api/auth/"' ;;
-    event-service)    prefix='path("api/"' ;;
+    identity-service)  prefix='path("api/auth/"' ;;
+    event-service)     prefix='path("api/"' ;;
     inventory-service) prefix='path("api/inventory/"' ;;
+    booking-service)   prefix='path("api/"' ;;
+    payment-service)   prefix='path("api/"' ;;
+    ticket-service)    prefix='path("api/"' ;;
   esac
   if grep -Fq "$prefix" "services/$svc/config/urls.py"; then
-    pass "S9 $svc mounts a business API prefix"
+    pass "S9 $svc mounts its business API prefix"
   else
     fail "S9 $svc does not mount $prefix"
   fi
 done
-for svc in booking-service payment-service ticket-service; do
-  if grep -Fq 'path("api/' "services/$svc/config/urls.py"; then
-    warn "S10 $svc now mounts business routes; update docs/API_CONTRACTS.md and this script"
-  else
-    warn "S10 $svc has no business route: /api/<resource>/ falls through to the scaffold view"
-  fi
-done
 
 echo
-for svc in identity-service event-service inventory-service; do
-  if grep -Fq "JWT_SIGNING_KEY" "services/$svc/config/settings.py"; then
-    pass "S11 $svc validates JWTs locally with the shared JWT_SIGNING_KEY"
+for svc in $SERVICES; do
+  if grep -Fq "SIMPLE_JWT" "services/$svc/config/settings.py"; then
+    pass "S11 $svc configures local JWT verification"
   else
     fail "S11 $svc has no local JWT verification configuration"
   fi
 done
-for svc in booking-service payment-service ticket-service; do
-  if grep -Fq "SIMPLE_JWT" "services/$svc/config/settings.py"; then
-    pass "S11 $svc has JWT configuration"
-  else
-    warn "S11 $svc has no JWT configuration and cannot authorize callers"
-  fi
-done
+if grep -Fq 'RS256' services/shared/clife/settings_utils.py; then
+  pass "S11 shared JWT builder supports RS256 with HMAC fallback"
+else
+  fail "S11 shared JWT builder has no asymmetric option"
+fi
 
 echo
 for svc in $SERVICES; do
@@ -274,7 +280,7 @@ for svc in $SERVICES; do
 done
 
 echo
-if grep -RIn --include='*.py' -E '\b(pika|celery|kombu|aio_pika|redis)\b' services >/dev/null 2>&1; then
+if grep -RIn --include='*.py' -E '\b(pika|aio_pika|redis)\b' services >/dev/null 2>&1; then
   pass "S13 application code uses a message broker or Redis client"
 else
   warn "S13 no application code imports RabbitMQ or Redis clients (both are declared infrastructure only)"
@@ -372,19 +378,16 @@ PY
     fail "L10 inventory unknown-event response is not an empty list: $(body_of "$out" | head -c 120)"
   fi
 
-  section "L3. Scaffold services (expected gap, not routed business logic)"
+  section "L3. Booking, payment and ticket services enforce authentication"
   for pair in "booking-service /api/bookings/" "payment-service /api/payments/" "ticket-service /api/tickets/"; do
     set -- $pair
     out=$(container_probe "$1" "$2")
-    expect_status "L11 $1 direct GET $2" "$(status_of "$out")" 200
-    if body_of "$out" | grep -q 'scaffold'; then
-      warn "L12 $1 $2 returns HTTP 200 with a scaffold body; no business logic runs"
-    else
-      fail "L12 $1 $2 no longer returns the expected scaffold body"
-    fi
+    expect_status "L11 $1 direct GET $2 without token" "$(status_of "$out")" 401
     out=$(container_probe "$1" "$2" POST)
-    expect_status "L13 $1 POST $2 (no write endpoint)" "$(status_of "$out")" 405
+    expect_status "L12 $1 direct POST $2 without token" "$(status_of "$out")" 401
   done
+  out=$(container_probe ticket-service /api/tickets/verify/ POST)
+  expect_status "L13 ticket verify without a verifier token" "$(status_of "$out")" 401
 
   section "L4. Gateway routing"
   out=$(host_http "$gateway_base/health/")
@@ -397,7 +400,8 @@ PY
 
   for pair in \
     "/api/events/ 200" "/api/venues/ 200" "/api/auth/profile/ 401" \
-    "/api/inventory/seats/ 400" "/api/bookings/ 200" "/api/payments/ 200" "/api/tickets/ 200"
+    "/api/inventory/seats/ 400" "/api/bookings/ 401" "/api/payments/ 401" "/api/tickets/ 401" \
+    "/internal/events/00000000-0000-0000-0000-000000000000/ 404"
   do
     set -- $pair
     out=$(host_http "$gateway_base$1")

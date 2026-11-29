@@ -19,4 +19,8 @@ def ready(request):
 
 @require_GET
 def service_root(request):
-    return JsonResponse({"service": os.environ.get("SERVICE_NAME", "inventory-service"), "status": "scaffold", "message": "Business API is not implemented in Phase 0."})
+    return JsonResponse({
+        "service": os.environ.get("SERVICE_NAME", "inventory-service"),
+        "status": "ok",
+        "api": "/api/inventory/",
+    })

@@ -822,3 +822,13 @@ h2 { margin: 0; font-size: clamp(32px, 4.2vw, 54px); line-height: 1.05; letter-s
   .system-map-link small { font-size: 9px; }
 }
 
+/* Final navigation overrides: account and auth links stay visible on mobile. */
+.site-header.is-hidden-on-scroll { transform: none; opacity: 1; pointer-events: auto; }
+.nav-mobile-register { display: none; }
+@media (max-width: 760px) {
+  .site-nav .nav-account.nav-mobile-profile { display: flex; }
+  .site-nav .nav-mobile-register { display: flex; }
+  .site-nav .nav-account.nav-mobile-profile span { display: none; }
+  .site-nav .nav-join { display: none; }
+}
+

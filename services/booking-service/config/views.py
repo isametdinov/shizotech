@@ -1,11 +1,18 @@
 import os
+
 from django.db import connection
 from django.http import JsonResponse
 from django.views.decorators.http import require_GET
 
+
+def _payload(status, name):
+    return {"status": status, "service": os.environ.get("SERVICE_NAME", name)}
+
+
 @require_GET
 def health(request):
-    return JsonResponse({"status": "ok", "service": os.environ.get("SERVICE_NAME", "booking-service")})
+    return JsonResponse(_payload("ok", "booking-service"))
+
 
 @require_GET
 def ready(request):
@@ -14,9 +21,10 @@ def ready(request):
             cursor.execute("SELECT 1")
             cursor.fetchone()
     except Exception:
-        return JsonResponse({"status": "not_ready", "service": os.environ.get("SERVICE_NAME", "booking-service")}, status=503)
-    return JsonResponse({"status": "ready", "service": os.environ.get("SERVICE_NAME", "booking-service")})
+        return JsonResponse(_payload("not_ready", "booking-service"), status=503)
+    return JsonResponse(_payload("ready", "booking-service"))
+
 
 @require_GET
 def service_root(request):
-    return JsonResponse({"service": os.environ.get("SERVICE_NAME", "booking-service"), "status": "scaffold", "message": "Business API is not implemented in Phase 0."})
+    return JsonResponse({"service": os.environ.get("SERVICE_NAME", "booking-service"), "status": "ok", "api": "/api/bookings/"})

@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from .models import Seat
+from .models import Seat, SeatHold
 
 
 class SeatLayoutSerializer(serializers.Serializer):
@@ -16,8 +16,8 @@ class EventSeatDeleteSerializer(serializers.Serializer):
 class SeatSerializer(serializers.ModelSerializer):
     class Meta:
         model = Seat
-        fields = ("id", "event_id", "section", "row", "seat_number", "status", "created_at")
-        read_only_fields = ("id", "created_at")
+        fields = ("id", "event_id", "section", "row", "seat_number", "status", "hold", "created_at")
+        read_only_fields = ("id", "created_at", "hold")
 
     def validate(self, attrs):
         event_id = attrs.get("event_id", getattr(self.instance, "event_id", None))
@@ -29,3 +29,15 @@ class SeatSerializer(serializers.ModelSerializer):
         if existing.exists():
             raise serializers.ValidationError({"seat_number": "Seat numbers must be unique within a section, across all rows."})
         return attrs
+
+
+class HoldCreateSerializer(serializers.Serializer):
+    event_id = serializers.UUIDField()
+    seat_ids = serializers.ListField(child=serializers.UUIDField(), allow_empty=False, max_length=8)
+
+
+class HoldSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = SeatHold
+        fields = ("id", "event_id", "user_id", "seat_ids", "status", "expires_at", "created_at")
+        read_only_fields = fields

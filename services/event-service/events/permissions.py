@@ -1,6 +1,3 @@
-from rest_framework.permissions import BasePermission
+from clife.auth import HasRole, IsServiceAdmin, user_role
 
-
-class IsServiceAdmin(BasePermission):
-    def has_permission(self, request, view):
-        return bool(request.auth and request.auth.get("role") == "ADMIN")
+__all__ = ["HasRole", "IsServiceAdmin", "user_role"]

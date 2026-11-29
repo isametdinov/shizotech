@@ -1,5 +1,44 @@
-
 name: shizotech
+
+x-service-environment: &service-environment
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: "5432"
+  DJANGO_DEBUG: "false"
+  JWT_SIGNING_KEY: ${JWT_SIGNING_KEY:?Set JWT_SIGNING_KEY in .env}
+  JWT_PUBLIC_KEY_PATH: /run/secrets/jwt_public_key.pem
+  INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-local-internal-service-token-change-me}
+  RABBITMQ_URL: "amqp://${RABBITMQ_DEFAULT_USER:-shizotech}:${RABBITMQ_DEFAULT_PASS:?Set RABBITMQ_DEFAULT_PASS in .env}@rabbitmq:5672/"
+  REDIS_URL: redis://redis:6379/0
+  IDENTITY_SERVICE_URL: http://identity-service:8000
+  EVENT_SERVICE_URL: http://event-service:8000
+  INVENTORY_SERVICE_URL: http://inventory-service:8000
+  BOOKING_SERVICE_URL: http://booking-service:8000
+  PAYMENT_SERVICE_URL: http://payment-service:8000
+  TICKET_SERVICE_URL: http://ticket-service:8000
+  CLIFE_BACKGROUND_THREADS: "true"
+  DEMO_MODE: ${DEMO_MODE:-true}
+  GUNICORN_WORKERS: "1"
+  GUNICORN_THREADS: "4"
+  OUTBOX_POLL_SECONDS: "2"
+  LOG_LEVEL: INFO
+
+x-service-defaults: &service-defaults
+  restart: unless-stopped
+  depends_on:
+    postgres:
+      condition: service_healthy
+    rabbitmq:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  volumes:
+    - ./infrastructure/secrets:/run/secrets:ro
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/', timeout=3).read()"]
+    interval: 10s
+    timeout: 5s
+    retries: 10
+    start_period: 30s
 
 services:
 
@@ -26,7 +65,7 @@ services:
     restart: unless-stopped
 
   # ==========================================
-  # RABBITMQ - MESSAGE BROKER
+  # RABBITMQ - BUSINESS EVENT BROKER
   # ==========================================
   rabbitmq:
     image: rabbitmq:3.13-management-alpine
@@ -35,18 +74,23 @@ services:
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:?Set RABBITMQ_DEFAULT_PASS in .env}
     ports:
       - "15672:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 10s
       timeout: 5s
-      retries: 10
+      retries: 12
     restart: unless-stopped
 
   # ==========================================
-  # REDIS - CACHE
+  # REDIS - CACHE, RATE COORDINATION, HOLD LOCKS
   # ==========================================
   redis:
     image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -58,112 +102,106 @@ services:
   # IDENTITY SERVICE
   # ==========================================
   identity-service:
-    build: ./services/identity-service
+    <<: *service-defaults
+    build:
+      context: ./services
+      dockerfile: identity-service/Dockerfile
     environment:
+      <<: *service-environment
       SERVICE_NAME: identity-service
       DB_NAME: ${IDENTITY_DB_NAME:-identity_db}
       DB_USER: ${IDENTITY_DB_USER:-identity_user}
       DB_PASSWORD: ${IDENTITY_DB_PASSWORD:?Set IDENTITY_DB_PASSWORD in .env}
-      POSTGRES_HOST: postgres
-      POSTGRES_PORT: 5432
-      JWT_SIGNING_KEY: ${JWT_SIGNING_KEY:?Set JWT_SIGNING_KEY in .env}
-    depends_on:
-      postgres:
-        condition: service_healthy
-    restart: unless-stopped
+      JWT_PRIVATE_KEY_PATH: /run/secrets/jwt_private_key.pem
+      EVENT_HANDLERS: ""
 
   # ==========================================
   # EVENT SERVICE
   # ==========================================
   event-service:
-    build: ./services/event-service
+    <<: *service-defaults
+    build:
+      context: ./services
+      dockerfile: event-service/Dockerfile
     environment:
+      <<: *service-environment
       SERVICE_NAME: event-service
       DB_NAME: ${EVENT_DB_NAME:-event_db}
       DB_USER: ${EVENT_DB_USER:-event_user}
       DB_PASSWORD: ${EVENT_DB_PASSWORD:?Set EVENT_DB_PASSWORD in .env}
-      POSTGRES_HOST: postgres
-      POSTGRES_PORT: 5432
-      JWT_SIGNING_KEY: ${JWT_SIGNING_KEY:?Set JWT_SIGNING_KEY in .env}
       PUBLIC_API_URL: http://localhost:${GATEWAY_PORT:-8000}/
       OMDB_API_KEY: ${OMDB_API_KEY:-}
       OMDB_API_BASE_URL: ${OMDB_API_BASE_URL:-https://www.omdbapi.com/}
       OMDB_API_TIMEOUT: ${OMDB_API_TIMEOUT:-8}
+      EVENT_HANDLERS: ""
     volumes:
       - event_media:/app/media
-    depends_on:
-      postgres:
-        condition: service_healthy
-    restart: unless-stopped
+      - ./infrastructure/secrets:/run/secrets:ro
 
   # ==========================================
   # INVENTORY SERVICE
   # ==========================================
   inventory-service:
-    build: ./services/inventory-service
+    <<: *service-defaults
+    build:
+      context: ./services
+      dockerfile: inventory-service/Dockerfile
     environment:
+      <<: *service-environment
       SERVICE_NAME: inventory-service
       DB_NAME: ${INVENTORY_DB_NAME:-inventory_db}
       DB_USER: ${INVENTORY_DB_USER:-inventory_user}
       DB_PASSWORD: ${INVENTORY_DB_PASSWORD:?Set INVENTORY_DB_PASSWORD in .env}
-      POSTGRES_HOST: postgres
-      POSTGRES_PORT: 5432
-      JWT_SIGNING_KEY: ${JWT_SIGNING_KEY:?Set JWT_SIGNING_KEY in .env}
-    depends_on:
-      postgres:
-        condition: service_healthy
-    restart: unless-stopped
+      SEAT_HOLD_SECONDS: ${SEAT_HOLD_SECONDS:-600}
+      MAX_SEATS_PER_HOLD: ${MAX_SEATS_PER_HOLD:-8}
 
   # ==========================================
   # BOOKING SERVICE
   # ==========================================
   booking-service:
-    build: ./services/booking-service
+    <<: *service-defaults
+    build:
+      context: ./services
+      dockerfile: booking-service/Dockerfile
     environment:
+      <<: *service-environment
       SERVICE_NAME: booking-service
       DB_NAME: ${BOOKING_DB_NAME:-booking_db}
       DB_USER: ${BOOKING_DB_USER:-booking_user}
       DB_PASSWORD: ${BOOKING_DB_PASSWORD:?Set BOOKING_DB_PASSWORD in .env}
-      POSTGRES_HOST: postgres
-      POSTGRES_PORT: 5432
-    depends_on:
-      postgres:
-        condition: service_healthy
-    restart: unless-stopped
+      BOOKING_EXPIRY_INTERVAL: ${BOOKING_EXPIRY_INTERVAL:-20}
 
   # ==========================================
   # PAYMENT SERVICE
   # ==========================================
   payment-service:
-    build: ./services/payment-service
+    <<: *service-defaults
+    build:
+      context: ./services
+      dockerfile: payment-service/Dockerfile
     environment:
+      <<: *service-environment
       SERVICE_NAME: payment-service
       DB_NAME: ${PAYMENT_DB_NAME:-payment_db}
       DB_USER: ${PAYMENT_DB_USER:-payment_user}
       DB_PASSWORD: ${PAYMENT_DB_PASSWORD:?Set PAYMENT_DB_PASSWORD in .env}
-      POSTGRES_HOST: postgres
-      POSTGRES_PORT: 5432
-    depends_on:
-      postgres:
-        condition: service_healthy
-    restart: unless-stopped
+      PAYMENT_PROVIDER: ${PAYMENT_PROVIDER:-mock}
+      EVENT_HANDLERS: ""
 
   # ==========================================
   # TICKET SERVICE
   # ==========================================
   ticket-service:
-    build: ./services/ticket-service
+    <<: *service-defaults
+    build:
+      context: ./services
+      dockerfile: ticket-service/Dockerfile
     environment:
+      <<: *service-environment
       SERVICE_NAME: ticket-service
       DB_NAME: ${TICKET_DB_NAME:-ticket_db}
       DB_USER: ${TICKET_DB_USER:-ticket_user}
       DB_PASSWORD: ${TICKET_DB_PASSWORD:?Set TICKET_DB_PASSWORD in .env}
-      POSTGRES_HOST: postgres
-      POSTGRES_PORT: 5432
-    depends_on:
-      postgres:
-        condition: service_healthy
-    restart: unless-stopped
 
   # ==========================================
   # NGINX API GATEWAY
@@ -176,17 +214,26 @@ services:
       - ./infrastructure/gateway/nginx.conf:/etc/nginx/nginx.conf:ro
     depends_on:
       identity-service:
-        condition: service_started
+        condition: service_healthy
       event-service:
-        condition: service_started
+        condition: service_healthy
       inventory-service:
-        condition: service_started
+        condition: service_healthy
       booking-service:
-        condition: service_started
+        condition: service_healthy
       payment-service:
-        condition: service_started
+        condition: service_healthy
       ticket-service:
-        condition: service_started
+        condition: service_healthy
+    healthcheck:
+      # BusyBox wget in the Nginx image resolves localhost to ::1 first, while
+      # Nginx listens on IPv4 only. Probe loopback explicitly so Compose can
+      # mark the gateway healthy and start its dependents.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8000/health/"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
     restart: unless-stopped
 
   # ==========================================
@@ -199,7 +246,14 @@ services:
     environment:
       VITE_API_BASE_URL: http://localhost:${GATEWAY_PORT:-8000}
     depends_on:
-      - gateway
+      gateway:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:5173/"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
     restart: unless-stopped
 
 # ==========================================
@@ -208,3 +262,5 @@ services:
 volumes:
   event_media:
   postgres_data:
+  rabbitmq_data:
+  redis_data:
