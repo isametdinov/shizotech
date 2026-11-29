@@ -1,0 +1,210 @@
+
+name: shizotech
+
+services:
+
+  # ==========================================
+  # POSTGRESQL - DATABASE SERVER
+  # ==========================================
+  postgres:
+    image: postgres:16-alpine
+    env_file:
+      - .env
+    environment:
+      POSTGRES_USER: ${POSTGRES_ADMIN_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?Set POSTGRES_ADMIN_PASSWORD in .env}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infrastructure/postgres/init-databases.sh:/docker-entrypoint-initdb.d/10-init-databases.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # ==========================================
+  # RABBITMQ - MESSAGE BROKER
+  # ==========================================
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-shizotech}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:?Set RABBITMQ_DEFAULT_PASS in .env}
+    ports:
+      - "15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # ==========================================
+  # REDIS - CACHE
+  # ==========================================
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  # ==========================================
+  # IDENTITY SERVICE
+  # ==========================================
+  identity-service:
+    build: ./services/identity-service
+    environment:
+      SERVICE_NAME: identity-service
+      DB_NAME: ${IDENTITY_DB_NAME:-identity_db}
+      DB_USER: ${IDENTITY_DB_USER:-identity_user}
+      DB_PASSWORD: ${IDENTITY_DB_PASSWORD:?Set IDENTITY_DB_PASSWORD in .env}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      JWT_SIGNING_KEY: ${JWT_SIGNING_KEY:?Set JWT_SIGNING_KEY in .env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ==========================================
+  # EVENT SERVICE
+  # ==========================================
+  event-service:
+    build: ./services/event-service
+    environment:
+      SERVICE_NAME: event-service
+      DB_NAME: ${EVENT_DB_NAME:-event_db}
+      DB_USER: ${EVENT_DB_USER:-event_user}
+      DB_PASSWORD: ${EVENT_DB_PASSWORD:?Set EVENT_DB_PASSWORD in .env}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      JWT_SIGNING_KEY: ${JWT_SIGNING_KEY:?Set JWT_SIGNING_KEY in .env}
+      PUBLIC_API_URL: http://localhost:${GATEWAY_PORT:-8000}/
+      OMDB_API_KEY: ${OMDB_API_KEY:-}
+      OMDB_API_BASE_URL: ${OMDB_API_BASE_URL:-https://www.omdbapi.com/}
+      OMDB_API_TIMEOUT: ${OMDB_API_TIMEOUT:-8}
+    volumes:
+      - event_media:/app/media
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ==========================================
+  # INVENTORY SERVICE
+  # ==========================================
+  inventory-service:
+    build: ./services/inventory-service
+    environment:
+      SERVICE_NAME: inventory-service
+      DB_NAME: ${INVENTORY_DB_NAME:-inventory_db}
+      DB_USER: ${INVENTORY_DB_USER:-inventory_user}
+      DB_PASSWORD: ${INVENTORY_DB_PASSWORD:?Set INVENTORY_DB_PASSWORD in .env}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      JWT_SIGNING_KEY: ${JWT_SIGNING_KEY:?Set JWT_SIGNING_KEY in .env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ==========================================
+  # BOOKING SERVICE
+  # ==========================================
+  booking-service:
+    build: ./services/booking-service
+    environment:
+      SERVICE_NAME: booking-service
+      DB_NAME: ${BOOKING_DB_NAME:-booking_db}
+      DB_USER: ${BOOKING_DB_USER:-booking_user}
+      DB_PASSWORD: ${BOOKING_DB_PASSWORD:?Set BOOKING_DB_PASSWORD in .env}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ==========================================
+  # PAYMENT SERVICE
+  # ==========================================
+  payment-service:
+    build: ./services/payment-service
+    environment:
+      SERVICE_NAME: payment-service
+      DB_NAME: ${PAYMENT_DB_NAME:-payment_db}
+      DB_USER: ${PAYMENT_DB_USER:-payment_user}
+      DB_PASSWORD: ${PAYMENT_DB_PASSWORD:?Set PAYMENT_DB_PASSWORD in .env}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ==========================================
+  # TICKET SERVICE
+  # ==========================================
+  ticket-service:
+    build: ./services/ticket-service
+    environment:
+      SERVICE_NAME: ticket-service
+      DB_NAME: ${TICKET_DB_NAME:-ticket_db}
+      DB_USER: ${TICKET_DB_USER:-ticket_user}
+      DB_PASSWORD: ${TICKET_DB_PASSWORD:?Set TICKET_DB_PASSWORD in .env}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ==========================================
+  # NGINX API GATEWAY
+  # ==========================================
+  gateway:
+    image: nginx:1.27-alpine
+    ports:
+      - "${GATEWAY_PORT:-8000}:8000"
+    volumes:
+      - ./infrastructure/gateway/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      identity-service:
+        condition: service_started
+      event-service:
+        condition: service_started
+      inventory-service:
+        condition: service_started
+      booking-service:
+        condition: service_started
+      payment-service:
+        condition: service_started
+      ticket-service:
+        condition: service_started
+    restart: unless-stopped
+
+  # ==========================================
+  # FRONTEND
+  # ==========================================
+  frontend:
+    build: ./frontend
+    ports:
+      - "${FRONTEND_PORT:-5173}:5173"
+    environment:
+      VITE_API_BASE_URL: http://localhost:${GATEWAY_PORT:-8000}
+    depends_on:
+      - gateway
+    restart: unless-stopped
+
+# ==========================================
+# PERSISTENT VOLUMES
+# ==========================================
+volumes:
+  event_media:
+  postgres_data:
